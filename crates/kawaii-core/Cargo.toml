@@ -1,0 +1,9 @@
+[package]
+name = "kawaii-core"
+description = "Platform-independent core of KawaiiDesk: geometry, monitor surfaces, sprites, diagnostics."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
