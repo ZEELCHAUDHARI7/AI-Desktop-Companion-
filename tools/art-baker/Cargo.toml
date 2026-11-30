@@ -1,0 +1,11 @@
+[package]
+name = "art-baker"
+description = "Dev tool: draws KawaiiDesk's built-in characters and bakes them into character packs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+kawaii-core = { path = "../../crates/kawaii-core" }
+serde_json = "1"

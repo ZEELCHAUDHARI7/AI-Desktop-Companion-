@@ -1,12 +1,20 @@
 [workspace]
 resolver = "2"
-members = ["crates/kawaii-core", "src-tauri"]
+members = ["crates/kawaii-core", "src-tauri", "tools/art-baker"]
 default-members = ["src-tauri"]
 
 [workspace.package]
 version = "0.2.0"
 edition = "2021"
 rust-version = "1.85"
+
+# Keep image decoding and resizing fast even in debug builds, so animations don't stutter
+# the first time each clip is shown.
+[profile.dev.package.kawaii-core]
+opt-level = 3
+
+[profile.dev.package.png]
+opt-level = 3
 
 [profile.release]
 codegen-units = 1

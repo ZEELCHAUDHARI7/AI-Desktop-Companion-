@@ -103,6 +103,29 @@ impl LayeredSurface {
         unsafe { std::ptr::copy_nonoverlapping(image.data().as_ptr(), self.bits, self.len()) };
     }
 
+    /// Copies `image` into the DIB, mirrored left-to-right when `mirror` is set.
+    pub fn upload_mirrored(&mut self, image: &Bitmap, mirror: bool) {
+        if !mirror {
+            return self.upload(image);
+        }
+        assert_eq!(
+            (image.width(), image.height()),
+            (self.width, self.height),
+            "surface size mismatch"
+        );
+        let w = self.width as usize;
+        let src = image.data();
+        let dst = unsafe { std::slice::from_raw_parts_mut(self.bits, self.len()) };
+        for (src_row, dst_row) in src.chunks_exact(w * 4).zip(dst.chunks_exact_mut(w * 4)) {
+            for (s, d) in src_row
+                .chunks_exact(4)
+                .zip(dst_row.chunks_exact_mut(4).rev())
+            {
+                d.copy_from_slice(s);
+            }
+        }
+    }
+
     /// Shows the DIB as `hwnd`'s content with its top-left at `origin` (screen pixels).
     /// Windows hit-tests the result per pixel: alpha 0 lets clicks through.
     pub fn present(&self, hwnd: HWND, origin: Point) -> Result<()> {

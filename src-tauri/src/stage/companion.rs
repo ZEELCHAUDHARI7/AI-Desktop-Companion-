@@ -1,13 +1,17 @@
-//! The companion window: a per-pixel-alpha layered window you can click, drag and drop.
+//! The companion window: shows the creature's current animation frame in a per-pixel-alpha
+//! layered window, and turns mouse input into grabs, drags, throws and pokes.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use kawaii_core::anim::Clip;
+use kawaii_core::creature::{Body, Creature, Facing};
 use kawaii_core::diagnostics::CompanionReport;
 use kawaii_core::geom::Point;
-use kawaii_core::monitors::{Monitor, MonitorMap, BASE_DPI};
+use kawaii_core::monitors::BASE_DPI;
+use kawaii_core::pack::Pack;
 use kawaii_core::sprite::Bitmap;
-use kawaii_core::sprite_px;
-use kawaii_core::test_panda::render_test_panda;
+use kawaii_core::world::World;
 use windows::core::{w, Error, Result};
 use windows::Win32::Foundation::{E_FAIL, HINSTANCE, HWND};
 use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
@@ -20,53 +24,72 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::layered::LayeredSurface;
 use super::window::{self, COMPANION_CLASS};
 
-/// Length of the "boop" squash after a click.
-const SQUASH_TIME: Duration = Duration::from_millis(240);
-
-#[derive(Clone, Copy, Debug)]
-struct Grab {
-    /// Where on the sprite it was grabbed, as fractions of its size (survives DPI changes).
-    fx: f32,
-    fy: f32,
-}
-
 #[derive(Clone, Copy, Debug)]
 enum Pointer {
     Idle,
-    Pressed { at: Point, grab: Grab },
-    Dragging { grab: Grab },
+    /// Pressed but not moved far enough to count as a drag yet.
+    Pressed {
+        at: Point,
+        grab: (f32, f32),
+    },
+    /// `grab` is where on the window it was grabbed, as fractions of the window size.
+    Dragging {
+        grab: (f32, f32),
+    },
+}
+
+/// What is currently on screen, to skip redundant uploads and moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Shown {
+    clip: Clip,
+    frame: u32,
+    facing: Facing,
+    height: u32,
+    origin: Point,
+}
+
+/// Decoded frames for one sprite height. Clips are decoded the first time they are needed.
+struct FrameCache {
+    height: u32,
+    clips: HashMap<Clip, Vec<Bitmap>>,
 }
 
 pub struct Companion {
     hwnd: HWND,
     surface: LayeredSurface,
-    rest_frame: Bitmap,
-    dpi: u32,
-    /// Bottom-centre of the sprite, in screen pixels.
-    foot: Point,
+    pack: Pack,
+    frames: FrameCache,
+    creature: Creature,
+    clock: Instant,
+    shown: Option<Shown>,
     visible: bool,
     pointer: Pointer,
-    squash_started: Option<Instant>,
 }
 
 impl Companion {
-    pub fn create(instance: HINSTANCE, monitors: &MonitorMap) -> Result<Self> {
-        let monitor = monitors
-            .primary()
-            .ok_or_else(|| Error::new(E_FAIL, "Windows reported no monitors"))?;
-        let dpi = monitor.dpi;
-        let size = sprite_px(dpi);
-        let foot = home_position(monitor, size);
+    pub fn create(instance: HINSTANCE, world: &World, pack: Pack, now: Instant) -> Result<Self> {
+        let m = pack.manifest();
+        let body = Body {
+            width: pack.frame_to_dip(m.body.width),
+            height: pack.frame_to_dip(m.body.height),
+        };
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64)
+            ^ std::process::id() as u64;
+        let creature = Creature::new(pack.clips().clone(), body, seed);
+        let height = pack.frame_px(BASE_DPI);
+        let width = frame_width(&pack, height);
         let hwnd = window::create_layered(
             instance,
             COMPANION_CLASS,
             w!("KawaiiDesk companion"),
             WINDOW_EX_STYLE(0),
-            origin_for(foot, size),
-            size,
-            size,
+            Point::new(0, 0),
+            width,
+            height,
         )?;
-        let surface = match LayeredSurface::new(size, size) {
+        let surface = match LayeredSurface::new(width, height) {
             Ok(s) => s,
             Err(e) => {
                 unsafe {
@@ -78,15 +101,23 @@ impl Companion {
         let mut companion = Self {
             hwnd,
             surface,
-            rest_frame: render_test_panda(size, 0.0),
-            dpi,
-            foot,
-            visible: false,
+            pack,
+            frames: FrameCache {
+                height,
+                clips: HashMap::new(),
+            },
+            creature,
+            clock: now,
+            shown: None,
+            visible: true,
             pointer: Pointer::Idle,
-            squash_started: None,
         };
-        companion.surface.upload(&companion.rest_frame);
-        companion.set_visible(true)?;
+        companion.drop_in(world, None, now);
+        companion.render(world, now)?;
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+        companion.raise();
         Ok(companion)
     }
 
@@ -94,78 +125,70 @@ impl Companion {
         self.hwnd
     }
 
-    pub fn size(&self) -> u32 {
-        self.rest_frame.width()
+    fn secs(&self, t: Instant) -> f64 {
+        t.saturating_duration_since(self.clock).as_secs_f64()
     }
 
-    pub fn is_dragging(&self) -> bool {
-        matches!(self.pointer, Pointer::Dragging { .. })
-    }
-
-    pub fn report(&self, monitors: &MonitorMap) -> CompanionReport {
-        CompanionReport {
-            visible: self.visible,
-            dragging: self.is_dragging(),
-            foot: self.foot,
-            size_px: self.size(),
-            monitor: monitors.for_foot(self.foot).map(|m| m.number),
-            scale_percent: (self.dpi * 100 + BASE_DPI / 2) / BASE_DPI,
+    /// Advances the creature to `now` and redraws if anything visible changed.
+    pub fn update(&mut self, world: &World, now: Instant) -> Result<()> {
+        if !self.visible {
+            return Ok(());
         }
+        if !matches!(self.pointer, Pointer::Dragging { .. }) {
+            self.creature.update(self.secs(now), world);
+        }
+        self.render(world, now)
     }
 
-    pub fn set_visible(&mut self, visible: bool) -> Result<()> {
+    /// When the companion next needs an update; `None` means only input can change anything.
+    pub fn next_deadline(&self, now: Instant) -> Option<Instant> {
+        if !self.visible {
+            return None;
+        }
+        let at = self.creature.next_deadline(self.secs(now));
+        at.is_finite()
+            .then(|| self.clock + Duration::from_secs_f64(at.max(0.0)))
+    }
+
+    pub fn set_visible(&mut self, visible: bool, world: &World, now: Instant) -> Result<()> {
         if visible == self.visible {
             return Ok(());
         }
+        self.visible = visible;
         if visible {
-            self.present()?;
+            // Time stood still while hidden: pick up from wherever it was, on solid ground.
+            self.creature.world_changed(self.secs(now), world);
+            self.shown = None;
+            self.render(world, now)?;
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             }
             self.raise();
         } else {
-            self.pointer = Pointer::Idle;
-            self.release_capture();
+            self.cancel_pointer(world, now);
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
         }
-        self.visible = visible;
         Ok(())
     }
 
-    /// Puts the companion back on the primary monitor's taskbar and shows it.
-    pub fn go_home(&mut self, monitors: &MonitorMap) -> Result<()> {
-        let Some(primary) = monitors.primary() else {
-            return Ok(());
-        };
-        self.pointer = Pointer::Idle;
-        self.release_capture();
-        self.set_dpi(primary.dpi)?;
-        self.foot = home_position(primary, self.size());
-        self.settle(monitors)?;
-        self.set_visible(true)?;
+    /// Drops the companion in from the top of the main monitor.
+    pub fn go_home(&mut self, world: &World, now: Instant) -> Result<()> {
+        self.cancel_pointer(world, now);
+        self.drop_in(world, None, now);
+        self.set_visible(true, world, now)?;
+        self.render(world, now)?;
         self.raise();
         Ok(())
     }
 
-    /// Keeps the companion completely inside a work area, at that monitor's scale.
-    pub fn settle(&mut self, monitors: &MonitorMap) -> Result<()> {
-        for _ in 0..3 {
-            let size = self.size() as i32;
-            let Some(foot) = monitors.rescue(self.foot, size, size) else {
-                break;
-            };
-            self.foot = foot;
-            let dpi = monitors.for_foot(foot).map_or(self.dpi, |m| m.dpi);
-            if !self.set_dpi(dpi)? {
-                break; // size unchanged, position is final
-            }
-        }
-        self.present()
+    /// Monitors or work areas changed.
+    pub fn world_changed(&mut self, world: &World, now: Instant) -> Result<()> {
+        self.creature.world_changed(self.secs(now), world);
+        self.render(world, now)
     }
 
-    /// Re-asserts the companion's place at the top of the always-on-top band.
     pub fn raise(&self) {
         unsafe {
             let _ = SetWindowPos(
@@ -180,136 +203,191 @@ impl Companion {
         }
     }
 
+    pub fn report(&self, world: &World, now: Instant) -> CompanionReport {
+        let foot = self.creature.foot();
+        let dpi = world.dpi_at(foot);
+        CompanionReport {
+            name: self.pack.manifest().name.clone(),
+            visible: self.visible,
+            activity: self.creature.mode().name(),
+            clip: self.creature.view(self.secs(now)).clip.name(),
+            facing_left: self.creature.facing() == Facing::Left,
+            foot: Point::new(foot.0.round() as i32, foot.1.round() as i32),
+            size_px: self.pack.frame_px(dpi),
+            monitor: world.monitor_number_at(foot),
+            scale_percent: (dpi * 100 + BASE_DPI / 2) / BASE_DPI,
+        }
+    }
+
+    // ----- mouse -------------------------------------------------------------------------
+
     pub fn pointer_down(&mut self, at: Point) {
-        let size = self.size() as f32;
-        let origin = origin_for(self.foot, self.size());
-        let grab = Grab {
-            fx: ((at.x - origin.x) as f32 / size).clamp(0.0, 1.0),
-            fy: ((at.y - origin.y) as f32 / size).clamp(0.0, 1.0),
-        };
+        let Some(shown) = self.shown else { return };
+        let (w, h) = (self.surface.width() as f32, self.surface.height() as f32);
+        let grab = (
+            ((at.x - shown.origin.x) as f32 / w).clamp(0.0, 1.0),
+            ((at.y - shown.origin.y) as f32 / h).clamp(0.0, 1.0),
+        );
         self.pointer = Pointer::Pressed { at, grab };
     }
 
-    pub fn pointer_move(&mut self, cursor: Point, monitors: &MonitorMap) -> Result<()> {
+    pub fn pointer_move(&mut self, cursor: Point, world: &World, now: Instant) -> Result<()> {
         match self.pointer {
             Pointer::Pressed { at, grab } => {
-                let threshold = drag_threshold(self.dpi);
+                let dpi = world.dpi_at(self.creature.foot());
+                let threshold = unsafe { GetSystemMetricsForDpi(SM_CXDRAG, dpi) }.max(2);
                 if (cursor.x - at.x).abs() > threshold || (cursor.y - at.y).abs() > threshold {
                     self.pointer = Pointer::Dragging { grab };
-                    self.squash_started = None;
-                    self.follow(cursor, grab, monitors)?;
+                    self.creature.grab(self.secs(now));
+                    self.follow(cursor, grab, world, now)?;
                 }
                 Ok(())
             }
-            Pointer::Dragging { grab } => self.follow(cursor, grab, monitors),
+            Pointer::Dragging { grab } => self.follow(cursor, grab, world, now),
             Pointer::Idle => Ok(()),
         }
     }
 
-    pub fn pointer_up(&mut self, at: Point, monitors: &MonitorMap, now: Instant) -> Result<()> {
+    pub fn pointer_up(&mut self, at: Point, world: &World, now: Instant) -> Result<()> {
         match std::mem::replace(&mut self.pointer, Pointer::Idle) {
             Pointer::Pressed { .. } => {
-                // A click without a drag: a little squash so you can see it registered.
-                self.squash_started = Some(now);
-                self.frame(now)
+                self.creature.poke(self.secs(now));
+                self.render(world, now)
             }
             Pointer::Dragging { grab } => {
-                self.follow(at, grab, monitors)?;
-                self.settle(monitors)
+                self.follow(at, grab, world, now)?;
+                self.creature.release(self.secs(now), world);
+                self.render(world, now)
             }
             Pointer::Idle => Ok(()),
         }
     }
 
-    pub fn capture_lost(&mut self, monitors: &MonitorMap) -> Result<()> {
-        match std::mem::replace(&mut self.pointer, Pointer::Idle) {
-            Pointer::Dragging { .. } => self.settle(monitors),
-            _ => Ok(()),
+    pub fn capture_lost(&mut self, world: &World, now: Instant) -> Result<()> {
+        if matches!(self.pointer, Pointer::Dragging { .. }) {
+            self.creature.release(self.secs(now), world);
         }
+        self.pointer = Pointer::Idle;
+        self.render(world, now)
     }
 
-    /// True while an animation needs regular frames.
-    pub fn wants_frames(&self) -> bool {
-        self.squash_started.is_some()
-    }
-
-    /// Renders the next animation frame.
-    pub fn frame(&mut self, now: Instant) -> Result<()> {
-        let Some(start) = self.squash_started else {
-            return Ok(());
-        };
-        let t = now.saturating_duration_since(start).as_secs_f32() / SQUASH_TIME.as_secs_f32();
-        if t >= 1.0 {
-            self.squash_started = None;
-            self.surface.upload(&self.rest_frame);
-        } else {
-            let amount = (std::f32::consts::PI * t).sin();
-            self.surface.upload(&render_test_panda(self.size(), amount));
+    fn cancel_pointer(&mut self, world: &World, now: Instant) {
+        if matches!(self.pointer, Pointer::Dragging { .. }) {
+            self.creature.release(self.secs(now), world);
         }
-        self.present()
-    }
-
-    /// Moves the sprite so the grabbed point stays under the cursor, matching the scale of the
-    /// monitor under the cursor.
-    fn follow(&mut self, cursor: Point, grab: Grab, monitors: &MonitorMap) -> Result<()> {
-        let dpi = monitors.at(cursor).map_or(self.dpi, |m| m.dpi);
-        let resized = self.set_dpi(dpi)?;
-        let size = self.size() as i32;
-        let origin = Point::new(
-            cursor.x - (grab.fx * size as f32).round() as i32,
-            cursor.y - (grab.fy * size as f32).round() as i32,
-        );
-        self.foot = Point::new(origin.x + size / 2, origin.y + size);
-        if resized {
-            self.present()
-        } else {
-            self.move_window()
-        }
-    }
-
-    /// Switches to the sprite size for `dpi`. Returns whether the size changed.
-    fn set_dpi(&mut self, dpi: u32) -> Result<bool> {
-        if dpi == self.dpi {
-            return Ok(false);
-        }
-        let size = sprite_px(dpi);
-        self.dpi = dpi;
-        if size == self.size() {
-            return Ok(false);
-        }
-        self.rest_frame = render_test_panda(size, 0.0);
-        self.surface = LayeredSurface::new(size, size)?;
-        self.surface.upload(&self.rest_frame);
-        self.squash_started = None;
-        Ok(true)
-    }
-
-    fn present(&self) -> Result<()> {
-        self.surface
-            .present(self.hwnd, origin_for(self.foot, self.size()))
-    }
-
-    fn move_window(&self) -> Result<()> {
-        let o = origin_for(self.foot, self.size());
-        unsafe {
-            SetWindowPos(
-                self.hwnd,
-                None,
-                o.x,
-                o.y,
-                0,
-                0,
-                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-            )
-        }
-    }
-
-    fn release_capture(&self) {
+        self.pointer = Pointer::Idle;
         unsafe {
             if GetCapture() == self.hwnd {
                 let _ = ReleaseCapture();
             }
         }
+    }
+
+    /// Keeps the grabbed point under the cursor.
+    fn follow(
+        &mut self,
+        cursor: Point,
+        grab: (f32, f32),
+        world: &World,
+        now: Instant,
+    ) -> Result<()> {
+        let dpi = world.dpi_at(self.creature.foot());
+        let height = self.pack.frame_px(dpi);
+        let width = frame_width(&self.pack, height);
+        let origin = (
+            cursor.x as f32 - grab.0 * width as f32,
+            cursor.y as f32 - grab.1 * height as f32,
+        );
+        let (ax, ay) = self.anchor_px(height, self.creature.facing());
+        self.creature
+            .drag_to((origin.0 + ax, origin.1 + ay), self.secs(now));
+        self.render(world, now)
+    }
+
+    // ----- drawing -----------------------------------------------------------------------
+
+    fn drop_in(&mut self, world: &World, near: Option<(f32, f32)>, now: Instant) {
+        let h = self.pack.frame_to_dip(self.pack.manifest().body.height) * 2.0;
+        if let Some(p) = world.spawn_point(near, h) {
+            self.creature.drop_at(p, self.secs(now));
+        }
+    }
+
+    /// The anchor (between the feet) in window pixels, mirrored for left-facing frames.
+    fn anchor_px(&self, height: u32, facing: Facing) -> (f32, f32) {
+        let f = self.pack.manifest().frame;
+        let k = height as f32 / f.height as f32;
+        let x = f.anchor[0] as f32 * k;
+        let x = match facing {
+            Facing::Right => x,
+            Facing::Left => frame_width(&self.pack, height) as f32 - x,
+        };
+        (x, f.anchor[1] as f32 * k)
+    }
+
+    fn render(&mut self, world: &World, now: Instant) -> Result<()> {
+        if !self.visible {
+            return Ok(());
+        }
+        let view = self.creature.view(self.secs(now));
+        let foot = self.creature.foot();
+        let height = self.pack.frame_px(world.dpi_at(foot));
+        let (ax, ay) = self.anchor_px(height, view.facing);
+        let origin = Point::new((foot.0 - ax).round() as i32, (foot.1 - ay).round() as i32);
+        let next = Shown {
+            clip: view.clip,
+            frame: view.frame,
+            facing: view.facing,
+            height,
+            origin,
+        };
+
+        match self.shown {
+            Some(prev) if prev == next => return Ok(()),
+            Some(prev) if Shown { origin, ..prev } == next => {
+                // Same picture, new place.
+                unsafe {
+                    SetWindowPos(
+                        self.hwnd,
+                        None,
+                        origin.x,
+                        origin.y,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    )?;
+                }
+            }
+            _ => {
+                if self.frames.height != height {
+                    self.frames = FrameCache {
+                        height,
+                        clips: HashMap::new(),
+                    };
+                }
+                if !self.frames.clips.contains_key(&view.clip) {
+                    let decoded = self
+                        .pack
+                        .frames(view.clip, height)
+                        .map_err(|e| Error::new(E_FAIL, e))?;
+                    self.frames.clips.insert(view.clip, decoded);
+                }
+                let frame = &self.frames.clips[&view.clip];
+                let Some(bitmap) = frame.get(view.frame as usize).or(frame.last()) else {
+                    return Err(Error::new(E_FAIL, "animation has no frames"));
+                };
+                if (self.surface.width(), self.surface.height())
+                    != (bitmap.width(), bitmap.height())
+                {
+                    self.surface = LayeredSurface::new(bitmap.width(), bitmap.height())?;
+                }
+                self.surface
+                    .upload_mirrored(bitmap, view.facing == Facing::Left);
+                self.surface.present(self.hwnd, origin)?;
+            }
+        }
+        self.shown = Some(next);
+        Ok(())
     }
 }
 
@@ -321,21 +399,7 @@ impl Drop for Companion {
     }
 }
 
-/// Top-left of a `size`-pixel sprite whose bottom-centre is `foot`.
-fn origin_for(foot: Point, size: u32) -> Point {
-    Point::new(foot.x - size as i32 / 2, foot.y - size as i32)
-}
-
-/// Resting spot: three quarters of the way across the monitor, on the taskbar.
-fn home_position(m: &Monitor, size: u32) -> Point {
-    let x = m.work.left + m.work.width() * 3 / 4;
-    let x = x
-        .min(m.work.right - size as i32 / 2 - 1)
-        .max(m.work.left + size as i32 / 2);
-    Point::new(x, m.floor_y())
-}
-
-/// Pixels the pointer must travel before a press becomes a drag (Windows' own setting).
-fn drag_threshold(dpi: u32) -> i32 {
-    unsafe { GetSystemMetricsForDpi(SM_CXDRAG, dpi) }.max(2)
+fn frame_width(pack: &Pack, height: u32) -> u32 {
+    let f = pack.manifest().frame;
+    ((f.width as u64 * height as u64 + f.height as u64 / 2) / f.height as u64).max(1) as u32
 }

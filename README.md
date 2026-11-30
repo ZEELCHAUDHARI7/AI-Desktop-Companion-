@@ -1,113 +1,101 @@
 # KawaiiDesk – AI Desktop Companion
 
-A little creature that lives on your Windows desktop. **This is the Phase 2 build:** the desktop "stage" with one test companion (a procedurally drawn panda head) that you can click, drag between monitors and drop. Real animation arrives in Phase 3.
+A little creature that lives on your Windows desktop. **This is the Phase 3 build:** Bao the panda drops onto your screen and lives there. He walks, turns, sits, falls asleep, wakes up and stretches, and gets dizzy after a big fall. You can pick him up, carry him between monitors, throw him around and poke him.
 
 ## What this build does
 
 | Feature | How to see it |
 |---|---|
-| Transparent, always-on-top companion with no background | The panda sits on your taskbar, three quarters of the way across the main monitor |
-| Per-pixel click-through | Click **between the panda's ears**: the click goes to the window behind it |
-| Never steals focus | Type in Notepad, click the panda, keep typing: the text still goes to Notepad |
-| Click reaction | A short squash ("boop") |
-| Drag and drop | Drag it anywhere, including onto other monitors |
-| DPI-aware size | It is drawn at each monitor's own scaling (bigger on 150 % than on 100 %) |
-| Safe drop | If you drop it half off-screen or on the taskbar, it slides back fully into view |
-| Reacts to display changes | Changing scaling, moving the taskbar or unplugging a monitor keeps it visible |
+| Animated companion | Bao drops in from the top of the main screen, lands on the taskbar, then wanders on his own |
+| Behaviours | Stands, walks, turns around, sits, falls asleep (with floating Zzz), wakes up and stretches |
+| Physics | Gravity, falls, soft and hard landings (hard landings make him dizzy), and bounces off screen edges |
+| Pick up and throw | Drag him and he dangles; let go slowly and he drops; flick and he tumbles through the air |
+| Poke | Click him: he hops with a heart. Click while he's asleep: he wakes up |
+| Per-pixel click-through | Clicks anywhere around him, including the gaps between his ears, arms and legs, reach the window behind |
+| Never steals focus | Clicking or dragging him doesn't take keyboard focus from the app you're typing in |
+| Multi-monitor | He walks across monitors that touch, falls to a lower monitor, and rescales to each monitor's scaling |
+| Display changes | If the taskbar moves or auto-hides, or a monitor is unplugged, he falls to the new floor or drops back in |
 | Tray menu | Show companion · Bring companion back · Debug overlay · Copy diagnostics · Quit |
 
-**Not in this build yet:** gravity and walking (Phase 3), standing on app windows (Phase 4), idle behaviour (Phase 5), settings UI and other characters (Phase 6), AI chat (Phase 7). For now the panda simply stays wherever you drop it.
+**Not in this build yet:** standing on app windows, climbing and ropes (Phase 4), idle-time behaviour and personality (Phase 5), settings UI and other characters (Phase 6), AI chat (Phase 7).
 
 ## One-time setup (Windows 10 or 11)
 
-1. **Microsoft C++ Build Tools.** Download from <https://visualstudio.microsoft.com/visual-cpp-build-tools/>, run the installer and tick **"Desktop development with C++"** (this includes MSVC and the Windows SDK).
-2. **Rust.** Download `rustup-init.exe` from <https://rustup.rs> and accept the defaults (the MSVC toolchain).
-3. Open a **new** terminal and check that both work:
-   ```powershell
-   rustc --version   # needs 1.85 or newer
-   cargo --version
-   ```
-
-Node.js isn't needed until Phase 6 (the settings window).
+1. **Microsoft C++ Build Tools**: `winget install --id Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"`
+2. **Rust**: `winget install --id Rustlang.Rustup`, then open a new terminal and run `rustup default stable`
+3. If Windows **Smart App Control** is on, builds fail with *"An Application Control policy has blocked this file (os error 4551)"*. Turn it off in Windows Security → App & browser control → Smart App Control settings.
 
 ## Run it
 
 ```powershell
 cd C:\DDDDDDDDDDDDDDdd
-cargo run
+cargo run              # debug build, with a console that shows errors
+cargo run --release    # optimised build, no console; use this for performance numbers
 ```
 
-The first build downloads and compiles about 400 crates, so it takes a few minutes. Later builds take seconds. A debug build opens a console window that shows any errors.
+## Phase 3 test gate
 
-For performance measurements, use the optimised build (no console window):
-
-```powershell
-cargo run --release
-```
-
-## Phase 2 test gate
-
-Work through these in order and note any that fail. Afterwards, use **tray → Copy diagnostics** and paste the result along with your notes.
+Note anything that doesn't match, then use **tray → Copy diagnostics** and paste the report along with your notes.
 
 | # | Test | Expected |
 |---|---|---|
-| 1 | Start the app | Panda on the main monitor's taskbar; tray icon present; **no** taskbar button; **not** in Alt-Tab |
-| 2 | Move the mouse over the panda, then between its ears | Hand cursor only over the panda's pixels; normal cursor in the gap and around it |
-| 3 | Put Notepad behind the panda and click **between the ears** | Notepad receives the click |
-| 4 | Click the panda | Short squash animation |
-| 5 | Type in Notepad, click the panda, keep typing | Text keeps going into Notepad (focus not stolen) |
-| 6 | Drag the panda around | Follows smoothly; the point you grabbed stays under the cursor |
-| 7 | Drag it to every monitor | Size matches each monitor's scaling (e.g. 128 px at 100 %, 192 px at 150 %) |
-| 8 | Drop it half off a screen edge, then on the taskbar | It slides back fully inside the visible area |
-| 9 | Tray → **Debug overlay** | Green line on top of each taskbar (floor), blue at the top (ceiling), amber at the sides (walls), pink where monitors connect (open edge). The label shows the right resolution and scale. Turn it off again |
-| 10 | With the overlay on, change scaling in Settings → Display, or toggle taskbar auto-hide | Overlay and panda update within about half a second |
-| 11 | Tray → uncheck **Show companion**, re-check it, then **Bring companion back** | Hides, shows, then returns to the main taskbar |
-| 12 | Switch virtual desktop (Win + Ctrl + →) | *Note what happens*: whether the panda follows you is one of the open questions for this phase |
-| 13 | Leave the panda alone for 1 minute (mouse away from it). Copy diagnostics, wait 1 more minute, copy again | Second report: CPU about 0.00 % "over the last 00:01:00"; "0 wake-ups in the last 10 s"; working-set memory noted. Compare with Task Manager → Details → `kawaiidesk.exe` |
-| 14 | Tray → **Quit KawaiiDesk** | Panda and tray icon disappear; the process exits |
-
-Notes:
-- The debug overlay covers each monitor with a transparent window. While it's on, Windows may treat that like a full-screen app (for example, by holding back notifications), so turn it off when you've finished testing.
-- If something goes wrong, the tray icon's tooltip shows the last error, and in debug builds the console prints it too.
+| 1 | Start the app | Bao falls from the top of the main screen, lands on the taskbar and gets dizzy (stars) for a moment |
+| 2 | Watch for 2–3 minutes without touching him | He idles (blinking), walks both ways (turning first), sits down, sometimes falls asleep with Zzz, then wakes with a stretch and yawn |
+| 3 | Watch him walk | Smooth movement with no jitter; legs and arms swing; he never walks off the end of the taskbar |
+| 4 | Click him while he's awake | Happy hop with a heart |
+| 5 | Click him while he's asleep | He wakes up and stretches |
+| 6 | Hover over him, then between his ears and around his legs | Hand cursor only on his pixels |
+| 7 | Type in Notepad, click Bao, keep typing | Text keeps going into Notepad |
+| 8 | Drag him slowly and hold | He dangles with squeezed eyes and a sweat drop; the point you grabbed stays under the cursor |
+| 9 | Let go after holding still | He falls straight down and lands |
+| 10 | Fling him sideways, fast | He tumbles, bounces off the screen edge and may bounce on the floor; a big drop makes him dizzy |
+| 11 | Fling him upwards | He hits the top of the screen and falls back |
+| 12 | Drop him over the taskbar or half off-screen | He's pulled back inside and falls to the floor |
+| 13 | Multi-monitor: drag him to every monitor and let go | He falls to that monitor's floor at the right size for its scaling |
+| 14 | Multi-monitor: if two monitors touch, wait for him to walk across | He walks over if the floors line up, and drops down if the next one is lower |
+| 15 | Toggle taskbar auto-hide (Settings → Personalization → Taskbar) | He falls to the new floor |
+| 16 | Tray → **Debug overlay** | Green floors, blue ceilings, amber walls, pink open edges; turn it off again |
+| 17 | Tray → uncheck **Show companion**, re-check it, then **Bring companion back** | Hides, shows, then drops in from the top again |
+| 18 | Leave him **sleeping** for a minute with the mouse away from him, copy diagnostics, wait another minute, copy again (use `cargo run --release`) | CPU about 0.0x % "over the last 00:01:00"; about 4 wake-ups per second while asleep; working-set memory noted |
+| 19 | Tray → **Quit KawaiiDesk** | Bao and the tray icon disappear; the process exits |
 
 ## Project layout
 
 ```
 Cargo.toml                 workspace
+packs/panda/               Bao's character pack (pack.json + one PNG sheet per animation)
+docs/PACK_FORMAT.md        character pack format v1
 crates/kawaii-core/        platform-independent logic, unit-tested anywhere
-  src/geom.rs              points, rectangles, spans
-  src/monitors.rs          monitor map → floors, ceilings, walls, open edges; rescue logic
-  src/sprite.rs            premultiplied BGRA bitmaps (UpdateLayeredWindow's format)
-  src/test_panda.rs        procedural test sprite (replaced by sprite packs in Phase 3)
-  src/overlay.rs           debug overlay drawing
-  src/stats.rs, diagnostics.rs
+  src/creature.rs          physics (gravity, throws, bounces, walking) and the wander brain
+  src/world.rs             floors, ceilings and walls built from the monitor layout
+  src/anim.rs              clips and frame timing
+  src/pack.rs              pack loading and validation
+  src/sprite.rs            premultiplied BGRA bitmaps, PNG decode and encode, resampling
+  src/vector.rs            anti-aliased vector rasterizer (used by the art baker)
+  src/monitors.rs, geom.rs, overlay.rs, stats.rs, diagnostics.rs, rng.rs
+tools/art-baker/           dev tool that draws Bao (rig.rs + poses in bao.rs) and writes packs/panda
 src-tauri/                 the Windows app
-  src/main.rs              Tauri bootstrap, tray-only lifecycle
-  src/tray.rs              tray menu → stage commands
+  src/main.rs, tray.rs     Tauri bootstrap, tray menu
+  src/packs.rs             built-in packs embedded in the .exe
   src/stage/               the native stage thread
-    mod.rs                 thread, message loop, command channel
-    runtime.rs             stage state: input, commands, display changes, frame pacing
-    companion.rs           the companion window: click, drag, drop, DPI
-    layered.rs             DIB + UpdateLayeredWindow
-    window.rs              window classes and procedures
-    monitors.rs            monitor enumeration
-    overlay.rs, text.rs    debug overlay windows and labels
-    timer.rs               high-resolution frame timer
+    companion.rs           layered companion window: frames, mirroring, grab, drag, throw, poke
+    runtime.rs             stage state: input, commands, display changes, timing
+    mod.rs, window.rs, layered.rs, monitors.rs, overlay.rs, text.rs, timer.rs, events.rs
   src/sys/                 clipboard, process stats, error dialog
 ```
 
-How it fits together: the Tauri main thread owns only the tray. A dedicated **stage thread** owns the companion's layered window and sleeps until there is input, a tray command or a timer deadline. Windows hit-tests layered windows by their alpha channel, which is what makes the empty pixels click-through. The full design is in the project's `ARCHITECTURE.md`.
+**How it fits together:**
+- The Tauri main thread owns only the tray.
+- A dedicated **stage thread** owns Bao's layered window and runs the creature simulation. It wakes only when something is due: a 60 Hz physics step while he moves, the next animation frame while he idles (about 4–6 per second), a behaviour change, or your input. A sleeping Bao costs almost nothing.
+- Windows hit-tests layered windows by their alpha channel, which is what makes the empty pixels click-through.
+
+The full design is in the project's `ARCHITECTURE.md`.
 
 ## Development
 
 ```powershell
-cargo test -p kawaii-core          # unit tests (also run on Linux/macOS)
+cargo test -p kawaii-core          # unit tests + a 30-minute randomised behaviour simulation
 cargo clippy --all-targets         # lints
 cargo fmt --all                    # formatting
-```
-
-The app icons are rendered from the test panda:
-
-```powershell
-cargo run -p kawaii-core --example export_test_panda -- 512 > panda.rgba   # raw RGBA, 512×512
+cargo run --release -p art-baker -- packs/panda --preview bao-preview.png   # re-draw Bao
 ```

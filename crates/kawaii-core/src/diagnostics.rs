@@ -8,8 +8,12 @@ use crate::monitors::{count_surfaces, Monitor, Surface, SurfaceKind};
 
 #[derive(Clone, Debug)]
 pub struct CompanionReport {
+    pub name: String,
     pub visible: bool,
-    pub dragging: bool,
+    /// What it is doing ("walking", "sleeping", …).
+    pub activity: &'static str,
+    pub clip: &'static str,
+    pub facing_left: bool,
     pub foot: Point,
     pub size_px: u32,
     pub monitor: Option<usize>,
@@ -89,19 +93,21 @@ impl fmt::Display for Diagnostics {
             self.frame_timer
         )?;
         let c = &self.companion;
-        let state = match (c.visible, c.dragging) {
-            (false, _) => "hidden",
-            (true, true) => "visible, being dragged",
-            (true, false) => "visible",
-        };
+        let state = if c.visible { c.activity } else { "hidden" };
         let on = c
             .monitor
             .map(|n| format!("monitor {n}"))
             .unwrap_or_else(|| "no monitor".into());
         writeln!(
             f,
-            "Companion: {state} · feet at ({}, {}) · {} px on {on} ({} %)",
-            c.foot.x, c.foot.y, c.size_px, c.scale_percent
+            "Companion: {} is {state} (clip '{}', facing {}) · feet at ({}, {}) · {} px on {on} ({} %)",
+            c.name,
+            c.clip,
+            if c.facing_left { "left" } else { "right" },
+            c.foot.x,
+            c.foot.y,
+            c.size_px,
+            c.scale_percent
         )?;
         writeln!(
             f,
@@ -175,8 +181,11 @@ mod tests {
             mean_busy: Duration::from_micros(50),
             frame_timer: "high resolution",
             companion: CompanionReport {
+                name: "Bao".into(),
                 visible: true,
-                dragging: false,
+                activity: "sleeping",
+                clip: "sleep",
+                facing_left: true,
                 foot: Point::new(1440, 1040),
                 size_px: 128,
                 monitor: Some(1),
@@ -191,7 +200,7 @@ mod tests {
         assert!(text.contains("CPU: 0.00 % over the last 00:01:00"));
         assert!(text.contains("working set 20.0 MB"));
         assert!(text.contains("0 wake-ups in the last 10 s"));
-        assert!(text.contains("feet at (1440, 1040) · 128 px on monitor 1 (100 %)"));
+        assert!(text.contains("Bao is sleeping (clip 'sleep', facing left) · feet at (1440, 1040) · 128 px on monitor 1 (100 %)"));
         assert!(text.contains(
             "1. ? (primary) · bounds (0, 0) 1920×1080 · work (0, 0) 1920×1040 · 96 dpi (100 %)"
         ));

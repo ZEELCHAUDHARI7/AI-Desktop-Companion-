@@ -78,12 +78,12 @@ impl StageHandle {
 }
 
 /// Starts the stage thread and waits until its windows exist.
-pub fn spawn(notify: Notifier) -> Result<StageHandle, String> {
+pub fn spawn(pack: kawaii_core::pack::Pack, notify: Notifier) -> Result<StageHandle, String> {
     let (commands, inbox) = mpsc::channel();
     let (ready_tx, ready_rx) = mpsc::channel();
     let thread = thread::Builder::new()
         .name("kawaii-stage".into())
-        .spawn(move || run(inbox, ready_tx, notify))
+        .spawn(move || run(pack, inbox, ready_tx, notify))
         .map_err(|e| format!("could not start the stage thread: {e}"))?;
     match ready_rx.recv() {
         Ok(Ok(thread_id)) => Ok(StageHandle {
@@ -102,7 +102,12 @@ pub fn spawn(notify: Notifier) -> Result<StageHandle, String> {
     }
 }
 
-fn run(inbox: Receiver<Command>, ready: Sender<Result<u32, String>>, notify: Notifier) {
+fn run(
+    pack: kawaii_core::pack::Pack,
+    inbox: Receiver<Command>,
+    ready: Sender<Result<u32, String>>,
+    notify: Notifier,
+) {
     // Physical pixels everywhere on this thread, whatever the monitor's scale.
     unsafe {
         let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -113,7 +118,7 @@ fn run(inbox: Receiver<Command>, ready: Sender<Result<u32, String>>, notify: Not
         let _ = PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE);
     }
 
-    let mut stage = match Stage::new(notify) {
+    let mut stage = match Stage::new(pack, notify) {
         Ok(stage) => stage,
         Err(e) => {
             let _ = ready.send(Err(format!("could not create the companion window: {e}")));

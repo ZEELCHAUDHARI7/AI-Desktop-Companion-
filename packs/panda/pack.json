@@ -1,0 +1,109 @@
+{
+  "format": 1,
+  "id": "kawaiidesk.panda",
+  "name": "Bao",
+  "species": "panda",
+  "version": "1.0.0",
+  "author": "KawaiiDesk",
+  "license": "Original artwork made for KawaiiDesk",
+  "base_size_dip": 128,
+  "frame": {
+    "width": 256,
+    "height": 256,
+    "anchor": [
+      128,
+      244
+    ]
+  },
+  "body": {
+    "width": 112,
+    "height": 196
+  },
+  "personality": {
+    "energy": 0.35,
+    "curiosity": 0.5,
+    "playfulness": 0.6,
+    "sociability": 0.7,
+    "laziness": 0.85
+  },
+  "animations": {
+    "dizzy": {
+      "sheet": "dizzy.png",
+      "frames": 8,
+      "fps": 10.0,
+      "loop": true
+    },
+    "fall": {
+      "sheet": "fall.png",
+      "frames": 4,
+      "fps": 12.0,
+      "loop": true
+    },
+    "grabbed": {
+      "sheet": "grabbed.png",
+      "frames": 6,
+      "fps": 8.0,
+      "loop": true
+    },
+    "idle": {
+      "sheet": "idle.png",
+      "frames": 8,
+      "fps": 6.0,
+      "loop": true
+    },
+    "land": {
+      "sheet": "land.png",
+      "frames": 4,
+      "fps": 16.0,
+      "loop": false
+    },
+    "poke": {
+      "sheet": "poke.png",
+      "frames": 8,
+      "fps": 14.0,
+      "loop": false
+    },
+    "sit": {
+      "sheet": "sit.png",
+      "frames": 8,
+      "fps": 5.0,
+      "loop": true
+    },
+    "sit_down": {
+      "sheet": "sit_down.png",
+      "frames": 5,
+      "fps": 12.0,
+      "loop": false
+    },
+    "sleep": {
+      "sheet": "sleep.png",
+      "frames": 8,
+      "fps": 4.0,
+      "loop": true
+    },
+    "thrown": {
+      "sheet": "thrown.png",
+      "frames": 8,
+      "fps": 16.0,
+      "loop": true
+    },
+    "turn": {
+      "sheet": "turn.png",
+      "frames": 6,
+      "fps": 18.0,
+      "loop": false
+    },
+    "wake": {
+      "sheet": "wake.png",
+      "frames": 8,
+      "fps": 10.0,
+      "loop": false
+    },
+    "walk": {
+      "sheet": "walk.png",
+      "frames": 8,
+      "fps": 10.0,
+      "loop": true
+    }
+  }
+}

@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 
 use kawaii_core::diagnostics::Diagnostics;
 use kawaii_core::monitors::MonitorMap;
+use kawaii_core::pack::Pack;
 use kawaii_core::stats::{cpu_percent, WakeStats};
+use kawaii_core::world::World;
 use windows::core::Result;
 use windows::Win32::Foundation::{HANDLE, HINSTANCE};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -18,17 +20,15 @@ use crate::sys::{clipboard, process};
 
 /// Display notifications arrive in bursts; wait this long for them to settle.
 const DISPLAY_SETTLE: Duration = Duration::from_millis(400);
-/// 60 Hz.
-const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 
 pub struct Stage {
     instance: HINSTANCE,
     monitors: MonitorMap,
+    world: World,
     companion: Companion,
     overlay: Option<DebugOverlay>,
     overlay_wanted: bool,
     displays_dirty_at: Option<Instant>,
-    next_frame: Option<Instant>,
     timer: FrameTimer,
     stats: WakeStats,
     last_report: Option<(Instant, Duration)>,
@@ -37,20 +37,20 @@ pub struct Stage {
 }
 
 impl Stage {
-    pub fn new(notify: Notifier) -> Result<Self> {
+    pub fn new(pack: Pack, notify: Notifier) -> Result<Self> {
         let instance: HINSTANCE = unsafe { GetModuleHandleW(None)? }.into();
         window::register_classes(instance)?;
         let monitors = monitors::enumerate();
-        let mut companion = Companion::create(instance, &monitors)?;
-        companion.settle(&monitors)?;
+        let world = World::from_monitors(&monitors);
+        let companion = Companion::create(instance, &world, pack, Instant::now())?;
         Ok(Self {
             instance,
             monitors,
+            world,
             companion,
             overlay: None,
             overlay_wanted: false,
             displays_dirty_at: None,
-            next_frame: None,
             timer: FrameTimer::new()?,
             stats: WakeStats::new(Duration::from_secs(10)),
             last_report: None,
@@ -77,7 +77,7 @@ impl Stage {
 
     /// Arms the frame timer for the next thing that needs doing, or disarms it.
     pub fn arm_timer(&mut self, now: Instant) {
-        let deadline = [self.displays_dirty_at, self.next_frame]
+        let deadline = [self.displays_dirty_at, self.companion.next_deadline(now)]
             .into_iter()
             .flatten()
             .min();
@@ -91,12 +91,14 @@ impl Stage {
 
     pub fn handle_command(&mut self, command: Command, now: Instant) {
         let result = match command {
-            Command::SetCompanionVisible(visible) => self.companion.set_visible(visible),
+            Command::SetCompanionVisible(visible) => {
+                self.companion.set_visible(visible, &self.world, now)
+            }
             Command::SetDebugOverlay(on) => {
                 self.overlay_wanted = on;
                 self.sync_overlay()
             }
-            Command::BringCompanionHome => self.companion.go_home(&self.monitors),
+            Command::BringCompanionHome => self.companion.go_home(&self.world, now),
             Command::CopyDiagnostics => self.copy_diagnostics(now),
             Command::Shutdown => {
                 self.shutdown = true;
@@ -112,7 +114,7 @@ impl Stage {
         for event in events {
             if pending_move && event != WinEvent::PointerMove {
                 pending_move = false;
-                let result = self.pointer_moved();
+                let result = self.pointer_moved(now);
                 self.report(result, "drag");
             }
             let result = match event {
@@ -124,8 +126,8 @@ impl Stage {
                     pending_move = true;
                     Ok(())
                 }
-                WinEvent::PointerUp(at) => self.companion.pointer_up(at, &self.monitors, now),
-                WinEvent::CaptureLost => self.companion.capture_lost(&self.monitors),
+                WinEvent::PointerUp(at) => self.companion.pointer_up(at, &self.world, now),
+                WinEvent::CaptureLost => self.companion.capture_lost(&self.world, now),
                 WinEvent::DisplayChanged => {
                     self.displays_dirty_at = Some(now + DISPLAY_SETTLE);
                     Ok(())
@@ -134,7 +136,7 @@ impl Stage {
             self.report(result, "input");
         }
         if pending_move {
-            let result = self.pointer_moved();
+            let result = self.pointer_moved(now);
             self.report(result, "drag");
         }
     }
@@ -143,42 +145,26 @@ impl Stage {
     pub fn tick(&mut self, now: Instant) {
         if self.displays_dirty_at.is_some_and(|t| now >= t) {
             self.displays_dirty_at = None;
-            let result = self.refresh_displays();
+            let result = self.refresh_displays(now);
             self.report(result, "display change");
         }
-
-        if !self.companion.wants_frames() {
-            self.next_frame = None;
-            return;
-        }
-        match self.next_frame {
-            None => self.next_frame = Some(now + FRAME_INTERVAL),
-            Some(due) if now >= due => {
-                let result = self.companion.frame(now);
-                self.report(result, "animation");
-                self.next_frame = self
-                    .companion
-                    .wants_frames()
-                    .then(|| (due + FRAME_INTERVAL).max(now));
-            }
-            Some(_) => {}
-        }
+        let result = self.companion.update(&self.world, now);
+        self.report(result, "animation");
     }
 
-    fn pointer_moved(&mut self) -> Result<()> {
+    fn pointer_moved(&mut self, now: Instant) -> Result<()> {
         let cursor = window::cursor_pos()?;
-        self.companion.pointer_move(cursor, &self.monitors)
+        self.companion.pointer_move(cursor, &self.world, now)
     }
 
-    fn refresh_displays(&mut self) -> Result<()> {
+    fn refresh_displays(&mut self, now: Instant) -> Result<()> {
         let fresh = monitors::enumerate();
         if fresh.is_empty() || fresh == self.monitors {
             return Ok(());
         }
+        self.world = World::from_monitors(&fresh);
         self.monitors = fresh;
-        if !self.companion.is_dragging() {
-            self.companion.settle(&self.monitors)?;
-        }
+        self.companion.world_changed(&self.world, now)?;
         if self.overlay.take().is_some() {
             self.sync_overlay()?;
         }
@@ -230,7 +216,7 @@ impl Stage {
             wakeup_window: self.stats.window(),
             mean_busy: self.stats.mean_busy(),
             frame_timer: self.timer.kind(),
-            companion: self.companion.report(&self.monitors),
+            companion: self.companion.report(&self.world, now),
             debug_overlay: self.overlay.is_some(),
             monitors: self.monitors.monitors().to_vec(),
             surfaces: self.monitors.surfaces(),

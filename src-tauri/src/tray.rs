@@ -8,6 +8,9 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{App, AppHandle, Manager, Wry};
 
+use kawaii_core::anim::Clip;
+use kawaii_core::pack::Pack;
+
 use crate::stage::{Command, Notice, Notifier};
 use crate::StageState;
 
@@ -31,7 +34,7 @@ pub struct Tray {
     app: AppHandle,
 }
 
-pub fn create(app: &App) -> tauri::Result<Tray> {
+pub fn create(app: &App, pack: &Pack) -> tauri::Result<Tray> {
     let show = CheckMenuItem::with_id(app, ID_SHOW, "Show companion", true, true, None::<&str>)?;
     let overlay = CheckMenuItem::with_id(
         app,
@@ -68,12 +71,18 @@ pub fn create(app: &App) -> tauri::Result<Tray> {
         app: app.handle().clone(),
     };
 
-    // The bundled icon when Tauri provides one; otherwise draw the panda ourselves.
-    let icon = app.default_window_icon().cloned().unwrap_or_else(|| {
-        let size = 64;
-        let rgba = kawaii_core::test_panda::render_test_panda(size, 0.0).to_straight_rgba();
-        Image::new_owned(rgba, size, size)
-    });
+    // The bundled icon when Tauri provides one; otherwise the character's first idle frame.
+    let icon = match app.default_window_icon().cloned() {
+        Some(icon) => icon,
+        None => {
+            let frame = pack
+                .frames(Clip::Idle, 64)
+                .ok()
+                .and_then(|f| f.into_iter().next())
+                .ok_or_else(|| tauri::Error::AssetNotFound("tray icon".into()))?;
+            Image::new_owned(frame.to_straight_rgba(), frame.width(), frame.height())
+        }
+    };
     let handler = tray.clone();
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)

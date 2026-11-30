@@ -1,7 +1,8 @@
 //! KawaiiDesk — an AI desktop companion for Windows.
 //!
-//! Phase 2: a tray app plus the native "stage" thread that shows one companion in a
-//! per-pixel-transparent, click-through, always-on-top window you can drag between monitors.
+//! A tray app plus the native "stage" thread that animates a companion in a per-pixel-
+//! transparent, click-through, always-on-top window: it walks, sits, sleeps, falls, and can be
+//! picked up, thrown and poked.
 
 // No console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -9,6 +10,7 @@
 #[cfg(not(windows))]
 compile_error!("KawaiiDesk targets Windows 10 and 11 only.");
 
+mod packs;
 mod stage;
 mod sys;
 mod tray;
@@ -25,8 +27,12 @@ fn main() {
 
     let app = tauri::Builder::default()
         .setup(|app| {
-            let tray = tray::create(app)?;
-            let stage = stage::spawn(tray.notifier()).map_err(|e| {
+            let pack = packs::panda().map_err(|e| {
+                sys::error_box(&format!("KawaiiDesk could not load its character.\n\n{e}"));
+                e
+            })?;
+            let tray = tray::create(app, &pack)?;
+            let stage = stage::spawn(pack, tray.notifier()).map_err(|e| {
                 sys::error_box(&format!("KawaiiDesk could not start.\n\n{e}"));
                 e
             })?;

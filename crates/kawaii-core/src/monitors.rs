@@ -141,25 +141,6 @@ impl MonitorMap {
             .unwrap_or_default()
     }
 
-    /// Moves a sprite of `width`×`height` whose feet are at `foot` the shortest distance needed
-    /// so it sits completely inside one monitor's work area. Returns `None` with no monitors.
-    pub fn rescue(&self, foot: Point, width: i32, height: i32) -> Option<Point> {
-        let m = self.for_foot(foot)?;
-        let w = m.work;
-        let half = width / 2;
-        let x = if w.width() >= width {
-            foot.x.clamp(w.left + half, w.right - (width - half))
-        } else {
-            w.left + w.width() / 2
-        };
-        let y = if w.height() >= height {
-            foot.y.clamp(w.top + height, w.bottom)
-        } else {
-            w.bottom
-        };
-        Some(Point::new(x, y))
-    }
-
     /// Floors, ceilings, walls and open passages implied by the current layout.
     pub fn surfaces(&self) -> Vec<Surface> {
         let mut out = Vec::new();
@@ -477,43 +458,6 @@ mod tests {
             of(&s, SurfaceKind::WallRight, 2),
             vec![(0, Span::new(-360, 0)), (0, Span::new(1040, 1080))]
         );
-    }
-
-    #[test]
-    fn rescue_keeps_valid_positions_and_pulls_back_stranded_ones() {
-        let lower = monitor(
-            Rect::new(1920, 300, 3840, 1380),
-            Rect::new(1920, 300, 3840, 1380),
-            96,
-            false,
-        );
-        let map = MonitorMap::new(vec![laptop(), lower]);
-        // Valid spot: unchanged.
-        assert_eq!(
-            map.rescue(Point::new(500, 1040), 128, 128),
-            Some(Point::new(500, 1040))
-        );
-        // Dead zone below the laptop, beside the lower monitor: snaps onto the laptop floor.
-        assert_eq!(
-            map.rescue(Point::new(1000, 1300), 128, 128),
-            Some(Point::new(1000, 1040))
-        );
-        // Hanging over the left screen edge: pulled in so the whole sprite is visible.
-        assert_eq!(
-            map.rescue(Point::new(10, 600), 128, 128),
-            Some(Point::new(64, 600))
-        );
-        // Head poking above the top of the screen: pushed down.
-        assert_eq!(
-            map.rescue(Point::new(500, 40), 128, 128),
-            Some(Point::new(500, 128))
-        );
-        // Far off to the right: lands on the second monitor.
-        assert_eq!(
-            map.rescue(Point::new(9000, 900), 128, 128),
-            Some(Point::new(3840 - 64, 900))
-        );
-        assert_eq!(MonitorMap::default().rescue(Point::new(0, 0), 10, 10), None);
     }
 
     #[test]

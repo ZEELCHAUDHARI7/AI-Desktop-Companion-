@@ -1,9 +1,12 @@
 [package]
 name = "kawaii-core"
-description = "Platform-independent core of KawaiiDesk: geometry, monitor surfaces, sprites, diagnostics."
+description = "Platform-independent core of KawaiiDesk: geometry, world, character packs, animation, creature behaviour."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = false
 
 [dependencies]
+png = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
